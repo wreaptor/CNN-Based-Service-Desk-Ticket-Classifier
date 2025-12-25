@@ -1,0 +1,140 @@
+# -------------------------------------------------
+# CNN Model for Service Desk Ticket Classification
+# -------------------------------------------------
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.utils.data import DataLoader
+from torchmetrics import Accuracy, Precision, Recall
+import numpy as np
+
+# -------------------------------------------------
+# Model Hyperparameters
+# -------------------------------------------------
+# Vocabulary size is inferred from training data
+vocab_size = int(train_data.tensors[0].max().item()) + 1
+
+embedding_dim = 100          # Dimension of word embeddings
+num_filters = 64             # Number of convolution filters
+kernel_size = 3              # Size of convolution window
+num_classes = len(torch.unique(train_data.tensors[1]))
+batch_size = 32
+epochs = 3                   # Training limited to 3 epochs as required
+learning_rate = 0.001
+
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+# -------------------------------------------------
+# Data Loaders
+# -------------------------------------------------
+# DataLoader is used for efficient batching during training and testing
+train_loader = DataLoader(train_data, batch_size=batch_size, shuffle=True)
+test_loader = DataLoader(test_data, batch_size=batch_size, shuffle=False)
+
+# -------------------------------------------------
+# CNN Classifier Definition
+# -------------------------------------------------
+class CNNClassifier(nn.Module):
+    def __init__(self, vocab_size, embedding_dim, num_filters, kernel_size, num_classes):
+        super(CNNClassifier, self).__init__()
+        
+        # Embedding layer maps token indices to dense vectors
+        self.embedding = nn.Embedding(vocab_size, embedding_dim, padding_idx=0)
+        
+        # 1D convolution layer extracts local text features
+        self.conv1 = nn.Conv1d(
+            in_channels=embedding_dim,
+            out_channels=num_filters,
+            kernel_size=kernel_size
+        )
+        
+        # Fully connected layer for classification
+        self.fc = nn.Linear(num_filters, num_classes)
+
+    def forward(self, x):
+        # Convert word indices to embeddings
+        x = self.embedding(x)
+        
+        # Rearrange dimensions for convolution
+        x = x.permute(0, 2, 1)
+        
+        # Apply convolution and activation
+        x = F.relu(self.conv1(x))
+        
+        # Apply max pooling over time
+        x = F.max_pool1d(x, x.size(2)).squeeze(2)
+        
+        # Output layer
+        x = self.fc(x)
+        return x
+
+# -------------------------------------------------
+# Model Initialization
+# -------------------------------------------------
+model = CNNClassifier(
+    vocab_size,
+    embedding_dim,
+    num_filters,
+    kernel_size,
+    num_classes
+).to(device)
+
+criterion = nn.CrossEntropyLoss()
+optimizer = torch.optim.Adam(model.parameters(), lr=learning_rate)
+
+# -------------------------------------------------
+# Model Training
+# -------------------------------------------------
+model.train()
+
+for epoch in range(epochs):
+    epoch_loss = 0.0
+
+    for inputs, labels_batch in train_loader:
+        inputs = inputs.to(device)
+        labels_batch = labels_batch.to(device)
+
+        optimizer.zero_grad()
+        outputs = model(inputs)
+        loss = criterion(outputs, labels_batch)
+        loss.backward()
+        optimizer.step()
+
+        epoch_loss += loss.item()
+
+    print(f"Epoch {epoch + 1}/{epochs}, Loss: {epoch_loss / len(train_loader):.4f}")
+
+# -------------------------------------------------
+# Model Evaluation and Predictions
+# -------------------------------------------------
+model.eval()
+predictions = []
+true_labels = []
+
+with torch.no_grad():
+    for inputs, labels_batch in test_loader:
+        inputs = inputs.to(device)
+        outputs = model(inputs)
+        preds = torch.argmax(outputs, dim=1)
+
+        predictions.extend(preds.cpu().numpy())
+        true_labels.extend(labels_batch.numpy())
+
+# -------------------------------------------------
+# Performance Metrics
+# -------------------------------------------------
+accuracy_metric = Accuracy(task="multiclass", num_classes=num_classes)
+precision_metric = Precision(task="multiclass", num_classes=num_classes, average=None)
+recall_metric = Recall(task="multiclass", num_classes=num_classes, average=None)
+
+pred_tensor = torch.tensor(predictions)
+true_tensor = torch.tensor(true_labels)
+
+accuracy = accuracy_metric(pred_tensor, true_tensor).item()
+precision = precision_metric(pred_tensor, true_tensor).tolist()
+recall = recall_metric(pred_tensor, true_tensor).tolist()
+
+print("Accuracy:", accuracy)
+print("Precision per class:", precision)
+print("Recall per class:", recall)
